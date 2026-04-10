@@ -1,0 +1,544 @@
+---
+title: "Comparative Effectiveness of Medication A vs B on MACE Outcomes"
+subtitle: "A New User Design Implementation in R"
+author: "Hung-Kai (Henry) Chen"
+date: "2026-02-22"
+description: >
+  This report demonstrates a comprehensive end-to-end workflow for conducting a New User Design study.It covers cohort establishment, calculation of complex censoring dates (disenrollment, switching, and discontinuation), Propensity Score (PS) methods, and treatment effect estimation using Cox Proportional Hazards models.
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    code-summary: "Show the code"
+    theme: cosmo
+  pdf:
+    documentclass: report
+    geometry:
+      - left=1in
+      - right=1in
+    include-in-header: 
+       text: |
+         \usepackage{fvextra}
+         \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+editor: visual
+---
+
+## Cheat sheet
+
+This serves as a cheat sheet for R programming based on what I have learned and what is commonly needed for pharmacoepidemiologic data analysis.
+
+### Load packages
+
+```{r, message=FALSE}
+library(dplyr)
+library(lubridate)
+library(tidyr)
+library(MatchIt)
+library(WeightIt)
+library(cobalt)
+library(survival)
+library(survminer)
+library(ggplot2)
+#library(ggtext)
+# library(medicaldata)
+```
+
+Some example data sets I am going to use. They include drug claims, medical claims, and demographics.
+
+```{r, echo=TRUE, warning=FALSE}
+rx_claims <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/final_rx_claims.rds")
+
+med_claims <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/medical_claims.rds")
+
+mapping <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/condition_mapping.rds")
+
+demographics <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/demographics.rds")
+
+final_cohort_w_fup <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/final_cohort_fup.rds")
+```
+
+### Identify new users of medications A and B
+
+For this step, we will identify individuals who are newly initiating either medication A or B.
+
+```{r, ecndefinedho=TRUE, warning=FALSE}
+# Identify those with medications A and B
+rx_claims1 <- rx_claims %>% filter(medication == c("A","B"))
+
+# Identify earliest date of medications A and B
+rx_claims1_1 <- rx_claims1 %>% group_by(Patid, medication) %>% 
+  slice_min(order_by = rxdate, n=1, with_ties = FALSE)
+
+# Exclude those with 2 medications on the same date 
+rx_claims2 <- rx_claims1_1 %>% 
+  group_by(Patid, rxdate) %>% 
+  filter(n_distinct(medication) == 1) %>% 
+  ungroup()
+
+# Identify the earliest date of medication
+rx_claims3 <- rx_claims2 %>% 
+  group_by(Patid) %>% 
+  slice_min(order_by = rxdate, n=1, with_ties = FALSE) %>% 
+  ungroup()
+
+table(year(rx_claims3$rxdate))
+
+# Only include those initiaing medications bewteen 2013 and 2023
+rx_claims4  <- rx_claims3 %>% 
+  filter(year(rxdate) >= 2013 & year(rxdate) <= 2023)
+
+table(year(rx_claims4$rxdate), rx_claims4$medication)
+
+# Rename rxdate to indexdt
+rx_claims5 <- rx_claims4 %>% 
+  rename(indexdt = rxdate) # NEW = OLD
+```
+
+## Find medical claims for those who are initiating medications
+
+For this step, we will link the drug cohort to their claims and create a dataset with condition indicators coded as 0/1.
+
+### Linkage to claims
+
+```{r, echo=TRUE, warning=FALSE}
+# Link rx cohort to claims
+rx_cohort_claims <- rx_claims5 %>% 
+  inner_join(med_claims, by = c("Patid"="PATID")) %>% 
+  filter(adate >= (indexdt - days(365)) & adate <= (indexdt - days(1)))
+
+# Identify ICD codes for comorbidities
+dx_macro_list <- mapping %>%
+  mutate(
+    clean_condition = toupper(gsub(" ", "_", Condition)),  
+    # gsub("what_to_find", "what_to_replace_it_with", text_to_search)
+    macro_name = paste0("ICD", codecat, "_DX_", clean_condition)
+  ) %>%
+  split(.$macro_name) %>% # "Take the dataset coming out of the pipe..." (the .)
+  lapply(function(data) pull(data, code))
+
+# 2. Unpack the list into your Global Environment so they act like standalone variables
+ list2env(dx_macro_list, envir = .GlobalEnv)
+
+```
+
+### Create 0/1 indicator
+
+Here we will create 0/1 indicator based on the ICD codes for each conditions.
+
+```{r}
+# Add binary flags (0 or 1) to the medical claims
+rx_cohort_claims1 <- rx_cohort_claims %>%
+  mutate(
+    Cancer = case_when(
+      code %in% c(ICD09_DX_CANCER, ICD10_DX_CANCER) ~ 1,
+      TRUE ~ 0
+    ),
+    COPD = case_when(
+      code %in% c(ICD09_DX_COPD, ICD10_DX_COPD) ~ 1,
+      TRUE ~ 0
+    ),
+    Asthma = case_when(
+      code %in% c(ICD09_DX_ASTHMA, ICD10_DX_ASTHMA) ~ 1,
+      TRUE ~ 0
+    ),
+    RA = case_when(
+      code %in% c(ICD09_DX_RHEUMATOID_ARTHRITIS, ICD10_DX_RHEUMATOID_ARTHRITIS) ~ 1,
+      TRUE ~ 0
+    ),
+    HTN = case_when(
+      code %in% c(ICD09_DX_HYPERTENSION, ICD10_DX_HYPERTENSION) ~ 1,
+      TRUE ~ 0
+    ),
+    HF = case_when(
+      code %in% c(ICD09_DX_HEART_FAILURE, ICD10_DX_HEART_FAILURE) ~ 1,
+      TRUE ~ 0
+    ),
+    Alcohol = case_when(
+      code %in% c(ICD09_DX_ALCOHOL_DISORDER, ICD10_DX_ALCOHOL_DISORDER) ~ 1,
+      TRUE ~ 0
+    ),
+    IHD = case_when(
+      code %in% c(ICD09_DX_ISCHEMIC_HEART_DISEASE, ICD10_DX_ISCHEMIC_HEART_DISEASE) ~ 1,
+      TRUE ~ 0
+    ),
+    RTI = case_when(
+      code %in% c(ICD09_DX_RESPIRATORY_TRACT_INFECTIONS, ICD10_DX_RESPIRATORY_TRACT_INFECTIONS) ~ 1,
+      TRUE ~ 0
+    ),
+    DM = case_when(
+      code %in% c(ICD09_DX_DIABETES, ICD10_DX_DIABETES) ~ 1,
+      TRUE ~ 0
+    )
+  )
+
+rx_cohort_claims2 <- rx_cohort_claims1 %>% 
+  select(Patid, Cancer, COPD, Asthma, RA, HTN, HF, Alcohol, IHD, RTI, DM)
+
+rx_cohort_claims3 <- rx_cohort_claims2 %>% 
+  group_by(Patid) %>% 
+  summarise(
+    Cancer = max(Cancer, na.rm = TRUE),
+    COPD = max(COPD, na.rm = TRUE),
+    Asthma = max(Asthma, na.rm = TRUE),
+    RA = max(RA, na.rm = TRUE),
+    HTN = max(HTN, na.rm = TRUE),
+    HF = max(HF, na.rm = TRUE),
+    Alcohol = max(Alcohol, na.rm = TRUE),
+    IHD = max(IHD, na.rm = TRUE),
+    RTI = max(RTI, na.rm = TRUE),
+    DM = max(DM, na.rm = TRUE),
+    .groups = "drop"
+  )
+# .groups = "drop" argument is a special feature that only exists inside the summarise() function, for others, just use ungroup()
+
+# Join back to rx cohort and replace NA with 0
+final_cohort1 <- rx_claims5 %>% 
+  left_join(rx_cohort_claims3, by = "Patid")
+
+table(year(final_cohort1$indexdt))
+# Check for missing values for each conditions
+missing1 <- final_cohort1 %>%
+  summarise(
+    # Scan every column, and calculate the sum of NAs in that column
+    across(everything(), ~ sum(is.na(.)))
+  )
+
+missing1
+
+final_cohort2 <- final_cohort1 %>% 
+  mutate(across(c(Cancer, COPD, Asthma, RA, HTN, HF, Alcohol, IHD, RTI, DM), ~ replace_na(., 0)))
+
+missing2 <- final_cohort2 %>%
+  summarise(
+    across(everything(), ~ sum(is.na(.)))
+  )
+missing2
+
+library(readr)
+
+# Add demographic information
+final_cohort3 <- final_cohort2 %>% 
+  inner_join(demographics, by = "Patid")
+
+# Syntax: write_csv(your_dataset, "path/to/save/filename.csv")
+#write_csv(final_cohort2, "C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/Codes/final_cohort2.csv")
+```
+
+## Outcome identification & censoring
+
+We will use a sample dataset, which includes enrollment start and end dates, date of outcome occurrence (if any), treatment discontinuation (if any), treatment switching (if any) and an administrative end date (2024/12/31).
+
+```{r, echo=TRUE, warning=FALSE}
+# Intention to treat analysis
+final_cohort_w_fup_itt <- final_cohort_w_fup %>% 
+  mutate(
+    ITT_censor_dt = pmin(enrollment_end_date, date_of_outcome, admin_end_date, 
+                     na.rm = TRUE)
+  , ITT_censor_outcome = ifelse(!is.na(date_of_outcome) & date_of_outcome<enrollment_end_date, 1, 0)
+  ) %>% 
+  mutate(ITT_duration = as.numeric(ITT_censor_dt - indexdt)/30) %>%  
+  mutate(age_interval = interval(birth_date, indexdt),
+    exact_age = time_length(age_interval, "years"),
+    age = floor(exact_age)) %>% 
+  select(-age_interval, -exact_age)
+  
+
+# Per protocol analysis
+final_cohort_w_fup_pp <- final_cohort_w_fup %>% 
+  mutate(
+    PP_censor_dt = pmin(enrollment_end_date, date_of_outcome, admin_end_date, date_of_treatment_discontinuation, date_of_switching,
+                     na.rm = TRUE)
+  , PP_censor_outcome = ifelse(MACE_outcome == 1 & date_of_outcome <= PP_censor_dt, 1, 0)
+  ) %>% 
+  mutate(PP_duration = as.numeric(PP_censor_dt - indexdt)/30) %>% 
+  mutate(age_interval = interval(birth_date, indexdt),
+    exact_age = time_length(age_interval, "years"),
+    age = floor(exact_age)) %>% 
+  select(-age_interval, -exact_age)
+
+# Quality check for potential informative censoring
+ # zz0 <- final_cohort_w_fup_pp %>% 
+ #  filter(PP_censor_outcome == 0) %>% 
+ #  group_by(medication) %>% 
+ #  summarise(
+ #    total_n = n(),
+ #    mean_duration = mean(PP_duration, na.rm = TRUE),
+ #    median_duration =  median(PP_duration, na.rm = TRUE),  
+ #  )
+```
+
+## Propensity score matching & weighting
+
+In this step, we mimic the randomization process used in clinical trials by applying propensity score (PS) methods to balance measured covariates between treatment groups.
+
+```{r echo=TRUE, warning=FALSE}
+# Define Medication A as 1 (Treated) and Medication B as 0 (Control)
+final_cohort_w_fup_itt1 <- final_cohort_w_fup_itt %>%
+  mutate(treatment = ifelse(medication == "A", 1, 0))
+
+ps_formula <- treatment ~ Cancer + COPD + Asthma + RA + HTN + HF + Alcohol + IHD + RTI + DM + age + sex + race
+
+# Method 1: Propensity score matching (1:1 Nearest Neighbor)
+final_cohort_w_fup_itt2 <- matchit(
+  formula = ps_formula,
+  data = final_cohort_w_fup_itt1,
+  method = "nearest", 
+  distance = "glm",     
+  caliper = 0.2,        
+  ratio = 1             # 1:1 matching ratio
+)
+
+print(summary(final_cohort_w_fup_itt2))
+
+# Extract the final matched dataset
+final_cohort_w_fup_itt3 <- match.data(final_cohort_w_fup_itt2)
+
+love.plot(
+  final_cohort_w_fup_itt2, 
+  binary = "std",               
+  thresholds = c(m = 0.1),      
+  colors = c("red", "blue"),
+  title = "Covariate Balance: 1:1 PS Matching"
+)
+
+
+# METHOD 2: Propensity score weighting (IPTW)
+final_cohort_w_fup_pp1 <- final_cohort_w_fup_pp %>%
+  mutate(treatment = ifelse(medication == "A", 1, 0))
+
+final_cohort_w_fup_pp2 <- weightit(
+  formula = ps_formula,
+  data = final_cohort_w_fup_pp1,
+  method = "ps",        
+  estimand = "ATE"      
+)
+
+# Check for extreme weights
+print(summary(final_cohort_w_fup_pp2))
+
+final_cohort_w_fup_pp3 <- final_cohort_w_fup_pp1 %>%
+  mutate(iptw = final_cohort_w_fup_pp2$weights)
+
+love.plot(
+  final_cohort_w_fup_pp2, 
+  binary = "std", 
+  thresholds = c(m = 0.1), 
+  colors = c("red", "darkgreen"),
+  title = "Covariate Balance: IPTW"
+)
+```
+
+## Outcome models
+
+We will estimate treatment effects using Cox proportional hazards models after applying inverse probability of treatment weighting (IPTW) and propensity score matching.
+
+```{r, echo=TRUE, warning=FALSE}
+# PS matched Cox model-ITT analysis
+matched_model <- coxph(
+  Surv(ITT_duration, ITT_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_itt3, 
+  weights = weights,    
+  robust = TRUE,
+  cluster = subclass  
+)
+
+summary(matched_model)
+table(final_cohort_w_fup_itt3$medication)
+
+# IPTW adjusted Cox model-PP analysis
+iptw_model <- coxph(
+  Surv(PP_duration, PP_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_pp3, 
+  weights = iptw,       
+  robust = TRUE         
+)
+
+summary(iptw_model)
+table(final_cohort_w_fup_pp3$medication)
+```
+
+### Kaplan-Meier curves
+
+The following section demonstrates how to generate Kaplan-Meier (KM) survival curves.
+
+```{r, echo=TRUE, warning=FALSE}
+# Fit the ITT curve using the matching weights
+fit_itt <- survfit(
+  Surv(ITT_duration, ITT_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_itt3, 
+  weights = weights
+)
+
+# Fit the PP curve using the IPTW weights
+fit_pp <- survfit(
+  Surv(PP_duration, PP_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_pp3, 
+  weights = iptw
+)
+
+plot_itt <- ggsurvplot(
+  fit_itt,
+  data = final_cohort_w_fup_itt3,
+  ylim = c(0.6, 1.0),
+  break.time.by = 6,
+
+#  palette = c("#F8766D", "#00BFC4"),
+  
+  risk.table = TRUE,          # Turns on the table at the bottom
+  risk.table.height = 0.22,   # Allocates 25% of the total image height to the table
+  fontsize = 3.5,
+  risk.table.title = "Number at risk", 
+  risk.table.y.text = TRUE,  # Uses colors/bars instead of repeating the group text names
+  tables.theme = theme_survminer() + 
+    theme(
+      plot.title = element_text(size = 10, face = "bold"),  
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(size = 10, face = "bold"),
+      axis.text.x = element_text(size = 10), 
+      axis.text.y = element_text(size = 10)
+    ),
+  surv.scale = "percent",     # Converts the y-axis to percentages
+  censor = FALSE,             # Hides the individual censoring cross-marks (standard for large claims data)
+  linewidth = 1,
+#  title = "Intention-to-treat analysis",
+  xlab = "Follow up duration (months)",
+  ylab = "Survival probability",
+  legend.labs = c("Treatment B", "Treatment A"), # Adjust these labels as needed
+
+  # Custom formatting for text sizes and axes
+  ggtheme = theme_classic() + 
+    theme(
+      axis.ticks.x = element_blank(),       # Removes the physical tick marks on the x-axis
+      axis.text.x = element_text(size = 10), # Shrinks the months (0, 6, 12...)
+      axis.text.y = element_text(size = 10),  # Shrinks "Strata" and group labels
+      axis.title = element_text(size = 10, face = "bold"), # Keeps the axis titles normal size
+      legend.text = element_text(size = 10) # Keeps legend text normal size
+    )
+)
+
+# plot_itt$plot <- plot_itt$plot + 
+#   scale_color_manual(
+#     values = c("#F8766D", "#00BFC4"),
+#     labels = c("<span style='color:#F8766D;'>Treatment B</span>", 
+#                "<span style='color:#00BFC4;'>Treatment A</span>")
+#   ) +
+#   scale_fill_manual(
+#     values = c("#F8766D", "#00BFC4"),
+#     labels = c("<span style='color:#F8766D;'>Treatment B</span>", 
+#                "<span style='color:#00BFC4;'>Treatment A</span>")
+#   ) +
+#   theme(legend.text = element_markdown(size = 10, face = "bold"))
+
+
+plot_pp <- ggsurvplot(
+  fit_pp,
+  data = final_cohort_w_fup_pp3,
+  ylim = c(0.6, 1.0),
+  break.time.by = 6,
+  
+  risk.table = TRUE,          # Turns on the table at the bottom
+  risk.table.height = 0.22,   # Allocates 25% of the total image height to the table
+  fontsize = 3.5,
+  risk.table.title = "Number at risk", 
+  risk.table.y.text = TRUE,  # Uses colors/bars instead of repeating the group text names
+  tables.theme = theme_survminer() + 
+    theme(
+      plot.title = element_text(size = 10, face = "bold"),  
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(size = 10, face = "bold"),
+      axis.text.x = element_text(size = 10), 
+      axis.text.y = element_text(size = 10)
+    ),
+  surv.scale = "percent",     # Converts the y-axis to percentages
+  censor = FALSE,             # Hides the individual censoring cross-marks (standard for large claims data)
+  linewidth = 1,
+#  title = "Intention-to-treat analysis",
+  xlab = "Follow up duration (months)",
+  ylab = "Survival probability",
+  legend.labs = c("Treatment B", "Treatment A"), # Adjust these labels as needed
+
+  # Custom formatting for text sizes and axes
+  ggtheme = theme_classic() + 
+    theme(
+      axis.ticks.x = element_blank(),       # Removes the physical tick marks on the x-axis
+      axis.text.x = element_text(size = 10), # Shrinks the months (0, 6, 12...)
+      axis.text.y = element_text(size = 10),  # Shrinks "Strata" and group labels
+      axis.title = element_text(size = 10, face = "bold"), # Keeps the axis titles normal size
+      legend.text = element_text(size = 10) # Keeps legend text normal size
+    )
+)
+
+plot_itt
+plot_pp
+
+
+
+# STEP 1: Fit the UNWEIGHTED model (for the clean risk table)
+fit_pp_unweighted <- survfit(
+  Surv(PP_duration, PP_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_pp3
+  # No weights here
+)
+
+# STEP 2: Generate the UNWEIGHTED table
+plot_unweighted <- ggsurvplot(
+  fit_pp_unweighted,
+  data = final_cohort_w_fup_pp3,
+  break.time.by = 6,
+  legend.labs = c("Treatment B", "Treatment A"),
+
+  risk.table = TRUE,          
+  risk.table.height = 0.22,   
+  fontsize = 3.5,
+  risk.table.title = "Number at risk", 
+  risk.table.y.text = TRUE,  
+  tables.theme = theme_survminer() + 
+    theme(
+      plot.title = element_text(size = 10, face = "bold"),  
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(size = 10, face = "bold"),
+      axis.text.x = element_text(size = 10), 
+      axis.text.y = element_text(size = 10)
+    )
+)
+
+
+# STEP 3: Fit and plot the WEIGHTED model (for the main curve)
+fit_pp <- survfit(
+  Surv(PP_duration, PP_censor_outcome) ~ treatment, 
+  data = final_cohort_w_fup_pp3, 
+  weights = iptw # Weights are applied here
+)
+
+plot_pp <- ggsurvplot(
+  fit_pp,
+  data = final_cohort_w_fup_pp3,
+  ylim = c(0.6, 1.0),
+  break.time.by = 6,
+  
+  # We must turn risk.table = TRUE here so it creates a "slot" we can overwrite
+  risk.table = TRUE,          
+  
+  surv.scale = "percent",     
+  censor = FALSE,             
+  linewidth = 1,
+  xlab = "Follow up duration (months)",
+  ylab = "Survival probability",
+  legend.labs = c("Treatment B", "Treatment A"), 
+
+  # Main plot formatting
+  ggtheme = theme_classic() + 
+    theme(
+      axis.ticks.x = element_blank(),        
+      axis.text.x = element_text(size = 10), 
+      axis.text.y = element_text(size = 10),  
+      axis.title = element_text(size = 10, face = "bold"), 
+      legend.text = element_text(size = 10) 
+    )
+)
+
+# Replace the weighted table with the clean unweighted table
+plot_pp$table <- plot_unweighted$table
+plot_pp
+```
