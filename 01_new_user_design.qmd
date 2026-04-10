@@ -47,15 +47,15 @@ library(ggplot2)
 Some example data sets I am going to use. They include drug claims, medical claims, and demographics.
 
 ```{r, echo=TRUE, warning=FALSE}
-rx_claims <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/final_rx_claims.rds")
+rx_claims <- readRDS("path/to/save/final_rx_claims.rds")
 
-med_claims <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/medical_claims.rds")
+med_claims <- readRDS("path/to/save/medical_claims.rds")
 
-mapping <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/condition_mapping.rds")
+mapping <- readRDS("path/to/save/condition_mapping.rds")
 
-demographics <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/demographics.rds")
+demographics <- readRDS("path/to/save/demographics.rds")
 
-final_cohort_w_fup <- readRDS("C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/final_cohort_fup.rds")
+final_cohort_w_fup <- readRDS("path/to/save/final_cohort_fup.rds")
 ```
 
 ### Identify new users of medications A and B
@@ -221,8 +221,8 @@ library(readr)
 final_cohort3 <- final_cohort2 %>% 
   inner_join(demographics, by = "Patid")
 
-# Syntax: write_csv(your_dataset, "path/to/save/filename.csv")
-#write_csv(final_cohort2, "C:/Users/henry/UFL Dropbox/Hung-Kai Chen/Research/Programming/R/UF/Codes/final_cohort2.csv")
+
+#write_csv(final_cohort2, "path/to/save/final_cohort2.csv")
 ```
 
 ## Outcome identification & censoring
