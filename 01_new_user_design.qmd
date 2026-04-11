@@ -2,7 +2,7 @@
 title: "Comparative Effectiveness of Medication A vs B on MACE Outcomes"
 subtitle: "A New User Design Implementation in R"
 author: "Hung-Kai (Henry) Chen"
-date: "2026-02-22"
+date: "2026-04-10"
 description: >
   This report demonstrates a comprehensive end-to-end workflow for conducting a New User Design study.It covers cohort establishment, calculation of complex censoring dates (disenrollment, switching, and discontinuation), Propensity Score (PS) methods, and treatment effect estimation using Cox Proportional Hazards models.
 format:
@@ -47,15 +47,15 @@ library(ggplot2)
 Some example data sets I am going to use. They include drug claims, medical claims, and demographics.
 
 ```{r, echo=TRUE, warning=FALSE}
-rx_claims <- readRDS("path/to/save/final_rx_claims.rds")
+rx_claims <- readRDS("final_rx_claims.rds")
 
-med_claims <- readRDS("path/to/save/medical_claims.rds")
+med_claims <- readRDS("medical_claims.rds")
 
-mapping <- readRDS("path/to/save/condition_mapping.rds")
+mapping <- readRDS("condition_mapping.rds")
 
-demographics <- readRDS("path/to/save/demographics.rds")
+demographics <- readRDS("demographics.rds")
 
-final_cohort_w_fup <- readRDS("path/to/save/final_cohort_fup.rds")
+final_cohort_w_fup <- readRDS("final_cohort_fup.rds")
 ```
 
 ### Identify new users of medications A and B
